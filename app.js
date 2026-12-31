@@ -58,7 +58,48 @@ const color=c=>{
  return [esc(name),extra[name]||(/^#[0-9a-f]{6}$/i.test(name)?name:'#999')]
 }
 const allowedPhotoTypes=['image/jpeg','image/png','image/webp']
-let controller,urls=[],photoCache=new Map(),pending=extractCode(location.href),profile
+let controller,urls=[],photoCache=new Map(),pending=extractCode(location.href),profile,installPrompt=null,installDismissed=false
+const isStandalone=()=>window.matchMedia?.('(display-mode: standalone)').matches||window.navigator.standalone===true
+const isIos=()=>/iphone|ipad|ipod/i.test(navigator.userAgent)&&!window.MSStream
+function installBannerHtml(){
+ if(isStandalone()||installDismissed)return ''
+ if(installPrompt)return `<div class="installBar" id="installBar"><span>${icon('phone')} ثبّت On Time على موبايلك</span><div style="display:flex;align-items:center;gap:6px"><button type="button" class="installBtn" id="installBtn">تثبيت</button><button type="button" class="installClose" id="installClose" aria-label="إغلاق">×</button></div></div>`
+ if(isIos())return `<div class="installBar" id="installBar"><span>${icon('phone')} للتثبيت: اضغط مشاركة (Share) ثم "إضافة إلى الشاشة الرئيسية"</span><button type="button" class="installClose" id="installClose" aria-label="إغلاق">×</button></div>`
+ return ''
+}
+function bindInstallBanner(){
+ const bar=$('#installBar')
+ if(!bar)return
+ const btn=$('#installBtn')
+ if(btn)btn.onclick=async()=>{
+  if(!installPrompt)return
+  const promptEvent=installPrompt
+  installPrompt=null
+  await promptEvent.prompt().catch(()=>{})
+  const choice=await promptEvent.userChoice.catch(()=>null)
+  if(choice?.outcome==='accepted')installDismissed=true
+  bar.remove()
+ }
+ const close=$('#installClose')
+ if(close)close.onclick=()=>{installDismissed=true;bar.remove()}
+}
+window.addEventListener('beforeinstallprompt',e=>{
+ e.preventDefault()
+ installPrompt=e
+ if(!isStandalone()&&!installDismissed){
+  const existing=$('#installBar')
+  if(existing)existing.remove()
+  const host=$('.entry section article')||$('.game article')
+  if(host){host.insertAdjacentHTML('beforeend',installBannerHtml());bindInstallBanner()}
+ }
+})
+window.addEventListener('appinstalled',()=>{
+ installPrompt=null;installDismissed=true
+ $('#installBar')?.remove()
+})
+if('serviceWorker' in navigator&&window.isSecureContext){
+ window.addEventListener('load',()=>{navigator.serviceWorker.register('./sw.js',{scope:'./'}).catch(()=>{})},{once:true})
+}
 
 function extractCode(raw){
  if(!raw)return ''
@@ -132,7 +173,9 @@ function auth(register=false){
  ${alertBox}<button class="primary">${register?'إنشاء حساب':'دخول'} ${icon('arrow')}</button>
  </form>
  <small id="connection" role="status">بنتأكد من الاتصال بالسيرفر…</small>
+ ${installBannerHtml()}
  `,true)
+ bindInstallBanner()
  $('nav button').onclick=()=>auth()
  $('nav button+button').onclick=()=>auth(true)
  const form=$('form')
@@ -303,7 +346,8 @@ async function home(section='main',saved=false,updated=null,skipResume=false){
   <div class="members">${memberList.map(x=>{
    const isSelf=x.isMe??(x.id===m.userId)
    return `<button>${avatar(x)}<span>${esc(x.fullName)}${isSelf?'<small>أنا</small>':''}</span>${icon('left')}</button>`
-  }).join('')}</div>`,false,section)
+  }).join('')}</div>${section==='main'?installBannerHtml():''}`,false,section)
+  bindInstallBanner()
   if($('#scan'))$('#scan').onclick=scanner
   if($('#resume'))$('#resume').onclick=async()=>{
    try{
