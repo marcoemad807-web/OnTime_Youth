@@ -258,3 +258,8 @@ textarea:focus{outline:2px solid #8db99d}
 .challengePreview img{display:block;width:100%;max-height:280px;object-fit:contain;border-radius:14px;background:#f6f5ef;border:1px solid var(--line)}
 .challengePreview button{position:absolute;top:8px;left:8px;border-radius:50%;background:white;width:36px;height:36px;font-size:22px;line-height:1;box-shadow:0 2px 8px #0002}
 .resumeBtn{width:100%;min-height:48px;background:#ffffff1c;color:#ffe09c;border:1px solid #ffd57a88;margin-top:10px}
+.installBar{display:flex;align-items:center;justify-content:space-between;gap:10px;background:#e4f1e9;border:1px solid #b9d7c5;color:#073d31;border-radius:16px;padding:10px 14px;margin-top:14px;font-size:14px}
+.installBar[hidden]{display:none}
+.installBar span{display:flex;align-items:center;gap:8px;font-weight:700;line-height:1.4}
+.installBar .installBtn{background:#075340;color:#fff;padding:8px 14px;border-radius:11px;font-size:13px;white-space:nowrap;flex:none}
+.installBar .installClose{color:#527064;font-size:20px;line-height:1;padding:0 4px;flex:none}
