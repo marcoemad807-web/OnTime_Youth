@@ -2,6 +2,7 @@ import {logo,sky} from './art.js'
 import {listMemories,createMemory,toggleMemoryLike,deleteMemory} from './memories.js'
 import {get,set,api,authenticate,logout} from './api.js'
 import {camera,readFile} from './camera.js'
+import {compressPhoto,formatBytes} from './photo.js'
 
 const $=s=>document.querySelector(s)
 const esc=s=>String(s??'').replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('"','&quot;')
@@ -57,8 +58,38 @@ const color=c=>{
  const extra={'بمبي':'#ec6ca3','لبني':'#59bee9','وردي':'#ec6ca3','تركوازي':'#18bac4'}
  return [esc(name),extra[name]||(/^#[0-9a-f]{6}$/i.test(name)?name:'#999')]
 }
-const allowedPhotoTypes=['image/jpeg','image/png','image/webp']
-let controller,urls=[],photoCache=new Map(),pending=extractCode(location.href),profile,installPrompt=null,installDismissed=false
+const MAX_CACHED_PHOTOS=150
+const sessionPhotos=new Map()
+let sessionEpoch=0,controller,pending=extractCode(location.href),profile,installPrompt=null,installDismissed=false
+
+function clearSessionPhotos(prefix=null){
+ if(!prefix)sessionEpoch++
+ for(const [k,entry] of [...sessionPhotos.entries()]){
+  if(prefix&&!k.startsWith(prefix))continue
+  sessionPhotos.delete(k)
+  if(entry.url)URL.revokeObjectURL(entry.url)
+ }
+}
+function rememberPhoto(path,promise,epoch){
+ if(sessionPhotos.size>=MAX_CACHED_PHOTOS){
+  const oldestKey=sessionPhotos.keys().next().value
+  const oldest=sessionPhotos.get(oldestKey)
+  sessionPhotos.delete(oldestKey)
+  if(oldest?.url)URL.revokeObjectURL(oldest.url)
+ }
+ const entry={promise,url:null}
+ sessionPhotos.set(path,entry)
+ promise.then(url=>{
+  if(epoch!==sessionEpoch||sessionPhotos.get(path)!==entry){
+   URL.revokeObjectURL(url)
+   return url
+  }
+  entry.url=url
+  return url
+ }).catch(()=>{
+  if(sessionPhotos.get(path)===entry)sessionPhotos.delete(path)
+ })
+}
 const isStandalone=()=>window.matchMedia?.('(display-mode: standalone)').matches||window.navigator.standalone===true
 const isIos=()=>/iphone|ipad|ipod/i.test(navigator.userAgent)&&!window.MSStream
 function installBannerHtml(){
@@ -124,7 +155,7 @@ if(pending){
 
 const alertBox='<p role="alert" id="error"></p>'
 function warn(e){
- if(e?.status===401&&get('token')){set('token',null);profile=null;auth();e='انتهت الجلسة، سجّل دخولك تاني'}
+ if(e?.status===401&&get('token')){set('token',null);clearSessionPhotos();profile=null;auth();e='انتهت الجلسة، سجّل دخولك تاني'}
  const box=$('#error')
  if(!box)return
  box.textContent=typeof e==='string'?e:errors[e?.code]||e?.message||'تعذّر الاتصال، جرّب تاني'
@@ -132,8 +163,6 @@ function warn(e){
 function page(html,entry=false,section=''){
  controller?.abort()
  controller=new AbortController()
- urls.forEach(URL.revokeObjectURL);urls=[]
- photoCache=new Map()
  $('#app').className=entry?'entry':'game'
  $('#app').innerHTML=entry?`<aside>${sky()}</aside><section><article>${html}</article></section>`:`<header><div class="bar">${logo}
  <div class="tabs">
@@ -150,6 +179,7 @@ function page(html,entry=false,section=''){
   $('#logout').onclick=async()=>{
    $('#logout').disabled=true
    await logout()
+   clearSessionPhotos()
    pending='';profile=null;auth()
   }
  }
@@ -182,14 +212,25 @@ function auth(register=false){
  api('/health').then(data=>{
   if(!signal.aborted)$('#connection').textContent=data.status==='Healthy'?'● النسخة المتصلة بالسيرفر':'السيرفر مش جاهز حاليًا'
  }).catch(()=>{if(!signal.aborted)$('#connection').textContent='تعذّر التأكد من حالة السيرفر. جرّب تحديث الصفحة.'})
+ let registerPhoto=null
  if(register){
   const photo=form.elements.photo
-  photo.onchange=()=>{
+  photo.onchange=async()=>{
    const file=photo.files[0]
-   $('.upload span').textContent=file?.name||'اختار صورة شخصية'
-   if(file&&(file.size>5242880||!allowedPhotoTypes.includes(file.type))){
+   registerPhoto=null
+   $('#error').textContent=''
+   if(!file){$('.upload span').textContent='اختار صورة شخصية';return}
+   $('.upload span').textContent='بنجهّز الصورة…'
+   try{
+    const optimized=await compressPhoto(file,{maxDimension:720,quality:0.78})
+    if(signal.aborted)return
+    registerPhoto=optimized
+    $('.upload span').textContent=`${optimized.name} (${formatBytes(optimized.size)})`
+   }catch(err){
+    if(signal.aborted)return
     photo.value=''
-    $('.upload span').textContent='اختار صورة JPG أو PNG أو WebP أصغر من ٥ ميجا'
+    $('.upload span').textContent='اختار صورة شخصية'
+    warn(err)
    }
   }
   api('/teams/options').then(teams=>{
@@ -209,10 +250,11 @@ function auth(register=false){
   if(register){
    f.fullName.value=f.fullName.value.trim()
    if(!/^\S+\s+\S+/.test(f.fullName.value))return warn('اكتب اسمك الثنائي')
+   if(!registerPhoto)return warn('اختار صورة شخصية وانتظر تجهيزها')
   }
   if($('.primary').disabled)return
   $('.primary').disabled=true
-  try{await authenticate(form);landing()}catch(e){
+  try{await authenticate(form,register?registerPhoto:null);landing()}catch(e){
    if(signal.aborted)return
    $('.primary').disabled=false
    warn(e)
@@ -225,17 +267,18 @@ const avatar=x=>`<span class="avatar" data-photo="${esc(x.photoUrl||'')}">${esc(
 const me=m=>({...m,id:m.userId})
 
 function loadPhotos(active){
- const cache=photoCache
+ const epoch=sessionEpoch
  for(const el of document.querySelectorAll('[data-photo]')){
   const path=el.dataset.photo
   if(!path||(!path.startsWith('/api/me/')&&!path.startsWith('/api/memories/')))continue
-  if(!cache.has(path))cache.set(path,api(path.slice(4),null,true).then(url=>{
-   if(active.aborted||cache!==photoCache)URL.revokeObjectURL(url)
-   else urls.push(url)
-   return url
-  }).catch(err=>{cache.delete(path);throw err}))
-  cache.get(path).then(url=>{
-   if(active.aborted||cache!==photoCache)return
+  let entry=sessionPhotos.get(path)
+  if(!entry){
+   const promise=api(path.slice(4),null,true)
+   rememberPhoto(path,promise,epoch)
+   entry=sessionPhotos.get(path)
+  }
+  entry.promise.then(url=>{
+   if(active.aborted||epoch!==sessionEpoch)return
    if(el.tagName==='IMG'){if(el.src!==url)el.src=url}
    else el.innerHTML=`<img src="${url}" alt="">`
   }).catch(()=>{})
@@ -269,38 +312,49 @@ async function showProfile(x){
  loadPhotos(signal)
  if(!own){$('#team').onclick=()=>home('team',false,null,true);return}
  const form=$('.edit'),photo=form.elements.photo
- photo.onchange=()=>{
+ let selectedPhoto=null,previewUrl=null
+ signal.addEventListener('abort',()=>{if(previewUrl)URL.revokeObjectURL(previewUrl)},{once:true})
+ photo.onchange=async()=>{
   const f=photo.files[0]
+  selectedPhoto=null
   if(!f)return
-  if(f.size>5242880||!allowedPhotoTypes.includes(f.type)){
-   photo.value=''
-   return warn('اختار صورة JPG أو PNG أو WebP بحجم لحد ٥ ميجا')
-  }
   $('#error').textContent=''
-  const url=URL.createObjectURL(f)
-  urls.push(url)
-  $('.profileCard .avatar').innerHTML=`<img src="${url}" alt="">`
-  $('.upload span').textContent='اختار صورة تانية'
+  $('.upload span').textContent='بنجهّز الصورة…'
+  try{
+   const optimized=await compressPhoto(f,{maxDimension:720,quality:0.78})
+   if(signal.aborted)return
+   selectedPhoto=optimized
+   if(previewUrl)URL.revokeObjectURL(previewUrl)
+   previewUrl=URL.createObjectURL(optimized)
+   $('.profileCard .avatar').innerHTML=`<img src="${previewUrl}" alt="">`
+   $('.upload span').textContent=`جاهزة (${formatBytes(optimized.size)}) · اختار صورة تانية`
+  }catch(err){
+   if(signal.aborted)return
+   photo.value=''
+   $('.upload span').textContent='تغيير صورتي'
+   warn(err)
+  }
  }
  form.onsubmit=async e=>{
   e.preventDefault()
   const newName=form.elements.fullName.value.trim()
   const newAge=Number(form.elements.age.value)
-  const f=photo.files[0]
   if(!/^\S+\s+\S+/.test(newName))return warn('اكتب اسمك الثنائي')
   if(!Number.isInteger(newAge)||newAge<1||newAge>120)return warn('اكتب سن صحيح بين ١ و١٢٠')
   const detailsChanged=newName!==profile.fullName||newAge!==profile.age
-  if(!detailsChanged&&!f)return warn('مفيش تعديل جديد للحفظ')
+  if(!detailsChanged&&!selectedPhoto)return warn('مفيش تعديل جديد للحفظ')
   $('.primary').disabled=true
   $('#error').textContent=''
   try{
    if(detailsChanged){
     profile=await api('/me',{fullName:newName,age:newAge},false,'PUT')
    }
-   if(f){
+   if(selectedPhoto){
     const data=new FormData()
-    data.set('photo',f)
+    data.set('photo',selectedPhoto)
     await api('/me/photo',data,false,'PUT')
+    clearSessionPhotos('/api/me/photo')
+    clearSessionPhotos('/api/memories/')
    }
    if(!signal.aborted)home('main',true,null,true)
   }catch(err){if(!signal.aborted){$('.primary').disabled=false;warn(err)}}
@@ -362,7 +416,7 @@ async function home(section='main',saved=false,updated=null,skipResume=false){
    const isSelf=x.isMe??(x.id===m.userId)
    showProfile(isSelf?me(m):x)
   })
-  $('#refresh').onclick=()=>home(section,false,null,skipResume)
+  $('#refresh').onclick=()=>{clearSessionPhotos('/api/me/');home(section,false,null,skipResume)}
   loadPhotos(active)
   if(m.gameStatus!=='Ended'){
    let refreshing=false
@@ -471,21 +525,26 @@ function challenge(q){
    tick()
   }
   preview.querySelector('button').onclick=clearPhoto
-  photoInput.onchange=()=>{
+  photoInput.onchange=async()=>{
    const f=photoInput.files[0]
    if(!f)return clearPhoto()
-   if(f.size>5242880||!allowedPhotoTypes.includes(f.type)){
-    clearPhoto()
-    return warn('اختار صورة JPG أو PNG أو WebP بحجم لحد ٥ ميجا')
-   }
    $('#error').textContent=''
-   if(previewUrl)URL.revokeObjectURL(previewUrl)
-   photoFile=f
-   previewUrl=URL.createObjectURL(f)
-   preview.querySelector('img').src=previewUrl
-   preview.hidden=false
-   $('.upload span').textContent=f.name||'اختار صورة تانية'
-   tick()
+   $('.upload span').textContent='بنجهّز الصورة…'
+   try{
+    const optimized=await compressPhoto(f,{maxDimension:1280,quality:0.78})
+    if(signal.aborted)return
+    if(previewUrl)URL.revokeObjectURL(previewUrl)
+    photoFile=optimized
+    previewUrl=URL.createObjectURL(optimized)
+    preview.querySelector('img').src=previewUrl
+    preview.hidden=false
+    $('.upload span').textContent=`جاهزة (${formatBytes(optimized.size)})`
+    tick()
+   }catch(err){
+    if(signal.aborted)return
+    clearPhoto()
+    warn(err)
+   }
   }
  }
 
@@ -645,6 +704,7 @@ async function memories(){
   try{
    if(remove){
     await deleteMemory(id)
+    clearSessionPhotos(`/api/memories/${id}/`)
     items=items.filter(i=>i.id!==id)
     if(!signal.aborted)drawPosts()
    }else{
@@ -670,15 +730,18 @@ async function memories(){
   if(!f)return
   clearPhoto()
   $('#error').textContent=''
-  if(f.size>5242880||!allowedPhotoTypes.includes(f.type))return warn('اختار صورة JPG أو PNG أو WebP لحد ٥ ميجا.')
-  const img=preview.querySelector('img')
-  const url=previewUrl=URL.createObjectURL(f)
-  img.src=url
   try{
-   await img.decode()
-   if(signal.aborted||url!==previewUrl)return
-   attachment=f;preview.hidden=false;update()
-  }catch{if(!signal.aborted&&url===previewUrl){clearPhoto();warn('الصورة دي مش بتفتح. اختار صورة تانية.')}}
+   const optimized=await compressPhoto(f,{maxDimension:1080,quality:0.75})
+   if(signal.aborted)return
+   const img=preview.querySelector('img')
+   const url=previewUrl=URL.createObjectURL(optimized)
+   img.src=url
+   attachment=optimized
+   preview.hidden=false
+   update()
+  }catch(err){
+   if(!signal.aborted){clearPhoto();warn(err)}
+  }
  }
  form.onsubmit=async e=>{
   e.preventDefault()
@@ -696,7 +759,7 @@ async function memories(){
   finally{busy=false;update()}
  }
  loadMoreBtn.onclick=()=>loadFeed(true)
- $('#updateWall').onclick=()=>loadFeed(false)
+ $('#updateWall').onclick=()=>{clearSessionPhotos('/api/memories/');loadFeed(false)}
  timer(()=>{if(!document.hidden&&!busy&&loadedPages<=1)loadFeed(false)},15000,signal)
  await loadFeed(false)
 }

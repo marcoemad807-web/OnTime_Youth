@@ -27,7 +27,7 @@ export async function api(path,body,photo=false,method=null){
  if(!res.ok)throw {...data,status:res.status}
  return data
 }
-export async function authenticate(form){
+export async function authenticate(form,photoFile=null){
  const data=new FormData(form)
  const phone=String(data.get('phone')||'').trim()
  const register=data.has('fullName')
@@ -36,6 +36,7 @@ export async function authenticate(form){
   set('device',deviceId)
   data.set('phone',phone)
   data.set('deviceId',deviceId)
+  if(photoFile)data.set('photo',photoFile)
   if(!data.get('teamId'))data.delete('teamId')
  }
  const response=await api(register?'/auth/register':'/auth/login',register?data:{phone})

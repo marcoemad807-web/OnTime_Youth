@@ -1,4 +1,4 @@
-const CACHE_NAME = 'ontime-youth-v1'
+const CACHE_NAME = 'ontime-youth-v2'
 const APP_SHELL = [
   './',
   './index.html',
@@ -7,6 +7,7 @@ const APP_SHELL = [
   './api.js',
   './memories.js',
   './camera.js',
+  './photo.js',
   './art.js',
   './manifest.webmanifest',
   './assets/jsQR.js',
